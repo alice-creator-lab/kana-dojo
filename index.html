@@ -418,6 +418,15 @@
   .cfm-btns button{flex:1; padding:12px 10px; border-radius:12px; font:inherit; font-size:14px;
     border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer}
   .cfm-btns button.danger{background:#b4453c; border-color:#b4453c; color:#fff; font-weight:600}
+  .cfm-card input{width:100%; margin:0 0 8px; padding:12px 14px; border-radius:12px; border:1.5px solid var(--line);
+    background:#fffefb; font:inherit; font-size:15px; letter-spacing:.06em; text-transform:uppercase; text-align:center; color:var(--ink)}
+  .cfm-card input::placeholder{text-transform:none; letter-spacing:.02em; color:#c3b9a6; font-size:13px}
+  .lmsg{min-height:16px; margin:0 0 10px; font-size:12.5px; color:#b4453c}
+  .lmsg.ok{color:#2f7a53}
+  .lnote{margin:12px 0 0; font-size:12px; color:var(--ink-soft); text-align:center; line-height:1.6}
+  .lnote a{color:var(--indigo); text-decoration:none; font-weight:600}
+  .cfm-btns button.primary{background:var(--indigo); border-color:var(--indigo); color:#fff; font-weight:600}
+  .locked::after{content:"🔒"; font-size:9px; margin-left:4px; opacity:.6; vertical-align:2px}
   .iconbtn{display:grid; place-items:center; width:36px; height:36px; padding:0; border:1px solid var(--line);
     background:var(--card); border-radius:999px; color:var(--ink-soft); cursor:pointer; transition:.15s; flex:0 0 auto;}
   .iconbtn:hover{color:var(--indigo); border-color:var(--indigo);}
@@ -454,7 +463,7 @@
     <header>
       <div class="brand"><span class="jp">五十音</span><span class="sub">練習</span></div>
       <div class="hactions">
-        <span class="ver" id="verTag">1.3.9</span>
+        <span class="ver" id="verTag">1.4</span>
         <a class="iconbtn" id="wsBtn" href="collect.html" title="下載練習紙" aria-label="下載五十音練習紙">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v10"/><path d="M8 10.5l4 4 4-4"/><path d="M5 19h14"/></svg>
         </a>
@@ -478,6 +487,21 @@
           <button id="cfmNo">取消</button>
           <button id="cfmYes" class="danger">重設</button>
         </div>
+      </div>
+    </div>
+
+    <div class="cfm" id="unlock" hidden>
+      <div class="cfm-bg" id="unlockBg"></div>
+      <div class="cfm-card" role="dialog" aria-modal="true" aria-labelledby="unlockTitle">
+        <p id="unlockTitle">解鎖完整版</p>
+        <p class="sub" id="unlockSub">清音 46 字永久免費。輸入解鎖碼，可開啟濁音、半濁音、拗音、手寫、聽音選字與錯題簿。</p>
+        <input id="licInput" placeholder="貼上解鎖碼（例：T22DXKT8F-B7A83）" autocomplete="off" spellcheck="false" autocapitalize="characters">
+        <p class="lmsg" id="licMsg"></p>
+        <div class="cfm-btns">
+          <button id="licCancel">取消</button>
+          <button id="licGo" class="primary">解鎖</button>
+        </div>
+        <p class="lnote" id="licNote">有效期內無限使用，到期自動回到免費版。</p>
       </div>
     </div>
 
@@ -1539,7 +1563,67 @@
   }
 
   // ── 切換控制 ──────────────────────────────────────────────
+  // ── 完整版解鎖（簽名解鎖碼，經 Cloudflare Worker 驗證） ──────
+  const ACTIVATE_URL = 'https://kana-lead.kanadojo.workers.dev/api/activate';
+  let lic = null;
+  try{ lic = JSON.parse(localStorage.getItem('kanaLic') || 'null'); }catch(e){ lic = null; }
+  const licOK = () => !!(lic && lic.exp && Date.now() < Date.parse(lic.exp));
+  const licDaysLeft = () => licOK() ? Math.max(1, Math.ceil((Date.parse(lic.exp) - Date.now())/86400000)) : 0;
+
+  function applyLic(){
+    const on = licOK();
+    document.body.classList.toggle('full-ver', on);
+    document.querySelectorAll('[data-mode="listen"],[data-mode="write"],[data-mode="speak"],[data-extra],[data-scope="wrong"]')
+      .forEach(b => b.classList.toggle('locked', !on));
+  }
+
+  function openUnlock(reason){
+    const box = $('unlock'), msgEl = $('licMsg'), noteEl = $('licNote');
+    $('unlockSub').textContent = reason || '清音 46 字永久免費。輸入解鎖碼，可開啟濁音、半濁音、拗音、手寫、聽音選字與錯題簿。';
+    msgEl.textContent = licOK() ? ('已解鎖，尚餘 ' + licDaysLeft() + ' 日') : '';
+    msgEl.classList.toggle('ok', licOK());
+    noteEl.textContent = licOK() ? '到期後會自動回到免費版。' : '有效期內可無限使用；到期會自動回到免費版。';
+    $('licInput').value = '';
+    box.hidden = false;
+    setTimeout(()=>{ if(!licOK()) $('licInput').focus(); }, 60);
+  }
+  function closeUnlock(){ $('unlock').hidden = true; }
+
+  async function redeemCode(){
+    const code = ($('licInput').value || '').trim();
+    const msgEl = $('licMsg');
+    if(!code){ msgEl.classList.remove('ok'); msgEl.textContent = '請輸入解鎖碼'; return; }
+    const btn = $('licGo'); btn.disabled = true; btn.textContent = '驗證中…';
+    try{
+      const r = await fetch(ACTIVATE_URL, {
+        method:'POST', headers:{'content-type':'application/json'},
+        body: JSON.stringify({ code })
+      });
+      const d = await r.json().catch(()=>({}));
+      if(!r.ok || !d.ok){
+        msgEl.classList.remove('ok');
+        msgEl.textContent = d.error || '解鎖碼無效';
+        return;
+      }
+      lic = { plan: d.plan, exp: d.exp, code };
+      localStorage.setItem('kanaLic', JSON.stringify(lic));
+      applyLic();
+      msgEl.classList.add('ok');
+      msgEl.textContent = (d.plan === 'trial' ? '試用已開通' : '已解鎖完整版') + '：可用至 ' + d.exp.slice(0,10);
+      setTimeout(closeUnlock, 1200);
+    }catch(err){
+      msgEl.classList.remove('ok');
+      msgEl.textContent = '連線失敗，請稍後再試';
+    }finally{
+      btn.disabled = false; btn.textContent = '解鎖';
+    }
+  }
+
   function setMode(m){
+    if(!licOK() && (m==='listen' || m==='write' || m==='speak')){
+      openUnlock('「' + ({listen:'聽音選字', write:'手寫', speak:'鍵盤輸入'})[m] + '」屬完整版功能。');
+      return;
+    }
     if(document.activeElement && document.activeElement.blur) document.activeElement.blur();  // 切模式前收鍵盤
     clearTimeout(promptTimer);              // 取消上一個模式排住的提示音
     stopAudioNow();                         // 切模式即靜音：羅馬拼音是「看字打拼音」，不該發聲
@@ -1551,6 +1635,7 @@
     newQuestion();
   }
   function setScope(s){
+    if(s==='wrong' && !licOK()){ openUnlock('錯題簿屬完整版功能。'); return; }
     scope=s; localStorage.setItem('kanaScope',s);
     [...scopeSeg.children].forEach(b=>b.classList.toggle('active', b.dataset.scope===s));
     buildPool(); buildPad(); updateWrongBadge();
@@ -1690,6 +1775,10 @@
   const cfm = $('cfm');
   function closeCfm(){ cfm.hidden = true; }
   $('resetBtn').addEventListener('click', ()=>{ cfm.hidden = false; });
+  $('unlockBg').addEventListener('click', closeUnlock);
+  $('licCancel').addEventListener('click', closeUnlock);
+  $('licGo').addEventListener('click', redeemCode);
+  $('licInput').addEventListener('keydown', e=>{ if(e.key==='Enter') redeemCode(); });
   $('cfmNo').addEventListener('click', closeCfm);
   $('cfmBg').addEventListener('click', closeCfm);
   $('cfmYes').addEventListener('click', ()=>{
@@ -1897,6 +1986,7 @@
     extraBtns.forEach(b=>b.classList.toggle('active', hasExtra(b.dataset.extra)));
   }
   extraBtns.forEach(b=>b.addEventListener('click', ()=>{
+    if(!licOK()){ openUnlock('濁音、半濁音、拗音屬完整版內容。'); return; }
     const c=b.dataset.extra;
     const i=extrasOn.indexOf(c);
     if(i>=0) extrasOn.splice(i,1); else extrasOn.push(c);
@@ -1906,6 +1996,14 @@
   }));
 
   // ── 初始化 ────────────────────────────────────────────────
+  applyLic();
+  // 未解鎖：清掉舊記錄的付費選項，回到免費層
+  if(!licOK()){
+    extrasOn.length = 0;
+    try{ localStorage.setItem('kanaExtras','[]'); }catch(e){}
+    if(mode!=='read'){ mode='read'; try{ localStorage.setItem('kanaMode','read'); }catch(e){} }
+    if(scope==='wrong'){ scope='hira'; try{ localStorage.setItem('kanaScope','hira'); }catch(e){} }
+  }
   if(!['read','listen','write','speak'].includes(mode)) mode='read';
   document.body.classList.toggle('m-write', mode==='write');
   document.body.classList.toggle('m-listen', mode==='listen');
